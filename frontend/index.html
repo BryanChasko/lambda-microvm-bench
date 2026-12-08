@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bench terminal</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #eff1f5;
+        --fg: #4c4f69;
+        --muted: #6c6f85;
+        --line: #bcc0cc;
+        --accent: #1e66f5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1e1e2e;
+          --fg: #cdd6f4;
+          --muted: #a6adc8;
+          --line: #45475a;
+          --accent: #89b4fa;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #1e1e2e;
+        --fg: #cdd6f4;
+        --muted: #a6adc8;
+        --line: #45475a;
+        --accent: #89b4fa;
+      }
+      :root[data-theme="light"] {
+        --bg: #eff1f5;
+        --fg: #4c4f69;
+        --muted: #6c6f85;
+        --line: #bcc0cc;
+        --accent: #1e66f5;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 1rem;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+      }
+      h1 {
+        font-size: 1.25rem;
+        margin: 0.5rem 0;
+      }
+      h2 {
+        font-size: 1rem;
+        margin: 1rem 0 0.4rem;
+      }
+      button {
+        font: inherit;
+        padding: 0.3rem 0.7rem;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--fg);
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+      }
+      li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.4rem 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      .error {
+        color: #d20f39;
+        white-space: pre-wrap;
+      }
+      #terminal-wrap {
+        margin-top: 1rem;
+      }
+      #terminal {
+        height: 480px;
+        padding: 6px;
+        background: #1e1e2e;
+        border-radius: 6px;
+      }
+      #status {
+        min-height: 1.2em;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>bench terminal</h1>
+        <div>
+          <button id="sign-in" hidden>Sign in</button>
+          <button id="sign-out" hidden>Sign out</button>
+        </div>
+      </header>
+
+      <p id="error" class="error" hidden></p>
+
+      <section id="app" hidden>
+        <h2>Kits</h2>
+        <ul id="kits"></ul>
+
+        <h2>Sessions</h2>
+        <ul id="sessions"></ul>
+
+        <section id="terminal-wrap" hidden>
+          <p id="status" class="muted"></p>
+          <div id="terminal"></div>
+        </section>
+      </section>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

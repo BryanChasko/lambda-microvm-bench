@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["bun"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    // the xterm stylesheet is a side-effect import with no type declaration.
+    // bun bundles it, so tell tsc not to check that import.
+    "noUncheckedSideEffectImports": false
+  },
+  "include": ["src", "build.ts"]
+}

@@ -1,0 +1,5 @@
+{
+  "apiEndpoint": "https://api.example.invalid/prod",
+  "cognitoDomain": "https://auth.example.invalid",
+  "cognitoClientId": "replace-with-public-app-client-id"
+}
