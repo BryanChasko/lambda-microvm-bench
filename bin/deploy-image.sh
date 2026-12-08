@@ -69,7 +69,7 @@ if aws lambda-microvms get-microvm-image --image-identifier "$IMAGE_ARN" \
 else
 	VERB=create
 fi
-echo "[2/3] ${VERB} ${IMAGE_ARN}"
+echo "[3/3] ${VERB} ${IMAGE_ARN}"
 if [[ "$VERB" == create ]]; then
 	# The capability flag only takes effect if it is set here, at creation.
 	aws lambda-microvms create-microvm-image \
@@ -94,7 +94,9 @@ else
 		--region "$REGION" --profile "$PROFILE" >/dev/null
 fi
 
+# Sleep first: right after an update the image can still report the old UPDATED state.
 for _ in $(seq 1 60); do
+	sleep 10
 	STATE="$(aws lambda-microvms get-microvm-image --image-identifier "$IMAGE_ARN" \
 		--query 'state' --output text --region "$REGION" --profile "$PROFILE")"
 	case "$STATE" in
@@ -107,7 +109,6 @@ for _ in $(seq 1 60); do
 		exit 1
 		;;
 	esac
-	sleep 10
 done
 echo "[3/3] TIMEOUT: build did not finish in 10 minutes" >&2
 exit 2

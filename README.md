@@ -82,10 +82,13 @@ BUILD_ROLE_ARN=$(out ImageBuildRoleArn) S3_FILES_FS_ID=$(out WorkspaceFileSystem
 
 # 4. create your user and put it in the access group
 POOL=$(out UserPoolId)
-# no email is sent; the hosted sign-in page asks for a new password on first sign-in
+# no email is sent; the hosted sign-in page asks for a new password on first sign-in.
+# read the temporary password from the terminal so it stays out of shell history.
+read -rsp "temporary password: " TEMP_PW && echo
 aws cognito-idp admin-create-user --user-pool-id "$POOL" --username you \
-  --temporary-password 'Change-me-at-first-sign-in-1!' --message-action SUPPRESS \
+  --temporary-password "$TEMP_PW" --message-action SUPPRESS \
   --region "$AWS_REGION_NAME" --profile "$AWS_PROFILE_NAME"
+unset TEMP_PW
 aws cognito-idp admin-add-user-to-group --user-pool-id "$POOL" --username you \
   --group-name bench-access --region "$AWS_REGION_NAME" --profile "$AWS_PROFILE_NAME"
 SUB=$(aws cognito-idp admin-get-user --user-pool-id "$POOL" --username you \
