@@ -1,0 +1,35 @@
+[
+  {
+    "slug": "general",
+    "displayName": "General Purpose",
+    "description": "Open workspace for exploration and ad-hoc tasks. Clean shell with the default tools installed.",
+    "defaultPersona": "assistant",
+    "defaultWorkingDirectory": "~",
+    "color": "#d4a745",
+    "icon": "terminal",
+    "goldStandard": true
+  },
+  {
+    "slug": "example-python",
+    "displayName": "Python Project",
+    "description": "Example kit that clones a Python repository on first boot.",
+    "defaultPersona": "assistant",
+    "defaultWorkingDirectory": "~/projects/example-python",
+    "color": "#4f772d",
+    "icon": "code",
+    "setupCommands": [
+      "git clone <repo-url> ~/projects/example-python",
+      "cd ~/projects/example-python && python3 -m venv .venv"
+    ]
+  },
+  {
+    "slug": "example-site",
+    "displayName": "Static Site",
+    "description": "Example kit for a static site project with a local preview server.",
+    "defaultPersona": "assistant",
+    "defaultWorkingDirectory": "~/projects/example-site",
+    "color": "#84cc16",
+    "icon": "globe",
+    "setupCommands": ["git clone <repo-url> ~/projects/example-site"]
+  }
+]

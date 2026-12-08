@@ -1,0 +1,17 @@
+# shellcheck shell=bash
+# bashrc for the MicroVM terminal (reference).
+#
+# Attach to the persistent tmux session "bench" on every interactive login.
+# The shell exits after the attach, so the terminal closes when tmux exits.
+# Set BENCH_NO_TMUX=1 to get a plain shell, for example when debugging.
+#
+# The Dockerfile copies this file to /root/.bashrc and to /etc/profile.d/,
+# so a login shell as the terminal user (uid 1000) also runs it.
+
+if [[ $- == *i* ]] &&
+	[[ -z "${TMUX:-}" ]] &&
+	[[ -z "${BENCH_NO_TMUX:-}" ]] &&
+	command -v tmux >/dev/null 2>&1; then
+	tmux new-session -A -s bench
+	exit 0
+fi

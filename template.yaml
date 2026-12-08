@@ -1,0 +1,693 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Reference stack for a browser terminal on Lambda MicroVMs. Cognito sign-in,
+  a token-vending API, DynamoDB session rows, an S3 Files workspace, and a
+  static frontend on CloudFront. arm64, Python 3.12, one VPC with a NAT instance.
+
+# Deploy order, in one place:
+#   1. sam deploy with the parameters in deploy.sh (no frontend yet).
+#   2. Create a user with admin-create-user and add them to the group.
+#   3. Build frontend/dist and run deploy.sh again to publish it.
+# Build the MicroVM image separately. Its ARN goes in the ImageArn parameter.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  ImageArn:
+    Type: String
+    Default: ""
+    Description: >
+      Full microvm-image ARN from bin/deploy-image.sh. A bare name fails at run time.
+      Leave it empty on the first deploy: the image needs this stack's S3 Files file
+      system id, so the order is deploy, build the image, deploy again with the ARN.
+    AllowedPattern: "^$|^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:microvm-image:[a-zA-Z0-9_-]+$"
+  AllowedSubs:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: >
+      Cognito sub values allowed to call the API. Empty means nobody is allowed
+      (the authorizer fails closed).
+  RequiredGroup:
+    Type: String
+    Default: bench-access
+    Description: Cognito group a user must belong to, in addition to being allow-listed.
+  CognitoDomainPrefix:
+    Type: String
+    Description: >
+      Prefix for the Cognito hosted sign-in domain, <prefix>.auth.<region>.amazoncognito.com.
+      It must be unique in the region, so use something like bench-<your-handle>.
+    AllowedPattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+  CorsOrigin:
+    Type: String
+    Default: "*"
+    Description: >
+      Origin the browser may call from. The API uses a bearer token, not cookies,
+      so "*" is safe. Set the frontend origin here after the first deploy if you
+      want to narrow it. A parameter avoids a cycle between CloudFront and the API.
+  MaxIdleSeconds:
+    Type: Number
+    Default: 7200
+  SuspendedSeconds:
+    Type: Number
+    Default: 1800
+  MaxSessionSeconds:
+    Type: Number
+    Default: 28800
+  NatInstanceType:
+    Type: String
+    Default: t4g.nano
+    AllowedValues: [t4g.nano, t4g.micro]
+    Description: >
+      t4g.nano is the cheapest. Its 0.5 GiB of memory can run out during the
+      first-boot package install. Use t4g.micro if the NAT instance fails to boot.
+  NatInstanceAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: AL2023 arm64 image, resolved from the public SSM alias.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Timeout: 30
+    MemorySize: 256
+
+Resources:
+  # ─── Network ────────────────────────────────────────────────────────────
+  # Two private subnets in two AZs. The file system needs a mount target in
+  # each AZ where a MicroVM can start, so both are needed.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "bench-ref-${Environment}" }]
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # NAT instance instead of a managed NAT gateway. A NAT gateway bills about
+  # $0.045 an hour (roughly $32 a month when idle) plus data processing. A
+  # t4g.nano instance costs a few dollars a month. Check current prices before
+  # you rely on either number. The NAT instance is slower and less available,
+  # and you run it yourself. MicroVM traffic that needs the file system uses
+  # the VPC egress connector. The NAT path only serves other outbound traffic.
+  NatSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NAT instance for the browser terminal reference
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: "-1"
+          CidrIp: 10.20.0.0/16
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  NatInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PublicDefaultRoute
+    Properties:
+      InstanceType: !Ref NatInstanceType
+      ImageId: !Ref NatInstanceAmi
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref NatSecurityGroup]
+      SourceDestCheck: false # a NAT forwards packets that are not addressed to it
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -uo pipefail
+          echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-nat.conf
+          sysctl -p /etc/sysctl.d/90-nat.conf
+          IFACE=$(ip route show default | awk '{print $5}' | head -1)
+          command -v nft >/dev/null || dnf install -y --setopt=install_weak_deps=False nftables
+          nft add table ip nat
+          nft 'add chain ip nat postrouting { type nat hook postrouting priority 100 ; }'
+          nft add rule ip nat postrouting oifname "$IFACE" masquerade
+          nft list ruleset > /etc/sysconfig/nftables.conf
+          systemctl enable nftables
+      Tags: [{ Key: Name, Value: !Sub "bench-ref-nat-${Environment}" }]
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NatInstance
+
+  PrivateSubnetAAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # Security groups. The mount-target group allows NFS (TCP 2049) only from the
+  # MicroVM group. Its ingress rule points at the MicroVM group, and the MicroVM
+  # group has no rules that point back, so CloudFormation sees no cycle.
+  MicroVmSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MicroVM instances
+      VpcId: !Ref Vpc
+
+  MountTargetSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: S3 Files mount targets, NFS from MicroVMs only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          SourceSecurityGroupId: !Ref MicroVmSecurityGroup
+
+  # Lets MicroVMs reach the VPC, so the file system mount name resolves.
+  VpcEgressConnectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ConnectorNetworkInterfaces
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                  - ec2:CreateNetworkInterfacePermission
+                Resource: "*"
+
+  VpcEgressConnector:
+    Type: AWS::Lambda::NetworkConnector
+    Properties:
+      Name: !Sub "bench-ref-egress-${Environment}"
+      OperatorRole: !GetAtt VpcEgressConnectorRole.Arn
+      Configuration:
+        VpcEgressConfiguration:
+          AssociatedComputeResourceTypes: [MicroVm]
+          NetworkProtocol: IPv4
+          SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+          SecurityGroupIds: [!Ref MicroVmSecurityGroup]
+
+  # ─── Workspace storage (S3 Files) ───────────────────────────────────────
+  # The S3 Files file system is the home folder a MicroVM mounts. Each user
+  # gets an access point rooted at their own folder. The token Lambda creates
+  # those at run time, one per user.
+  WorkspaceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  S3FilesServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # S3 Files is built on EFS, so the service principal is the EFS one.
+          - Effect: Allow
+            Principal: { Service: elasticfilesystem.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadWriteBucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !GetAtt WorkspaceBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:AbortMultipartUpload
+                  - s3:DeleteObject
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:ListMultipartUploadParts
+                  - s3:PutObject
+                Resource: !Sub "${WorkspaceBucket.Arn}/*"
+        - PolicyName: SyncEventRules
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # S3 Files creates rules named DO-NOT-DELETE-S3-Files* to watch the bucket.
+              - Effect: Allow
+                Action:
+                  [
+                    events:PutRule,
+                    events:PutTargets,
+                    events:EnableRule,
+                    events:DisableRule,
+                    events:DeleteRule,
+                    events:RemoveTargets,
+                  ]
+                Resource: !Sub "arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/DO-NOT-DELETE-S3-Files*"
+                Condition:
+                  StringEquals:
+                    events:ManagedBy: elasticfilesystem.amazonaws.com
+              - Effect: Allow
+                Action:
+                  [
+                    events:DescribeRule,
+                    events:ListRules,
+                    events:ListRuleNamesByTarget,
+                    events:ListTargetsByRule,
+                  ]
+                Resource: !Sub "arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/*"
+
+  WorkspaceFileSystem:
+    Type: AWS::S3Files::FileSystem
+    Properties:
+      Bucket: !GetAtt WorkspaceBucket.Arn
+      RoleArn: !GetAtt S3FilesServiceRole.Arn
+      AcceptBucketWarning: true # S3 Files manages objects in the bucket
+      ClientToken: !Sub "bench-ref-fs-${Environment}"
+
+  # One mount target per AZ. Keep these in step with the subnets above.
+  WorkspaceMountTargetA:
+    Type: AWS::S3Files::MountTarget
+    Properties:
+      FileSystemId: !Ref WorkspaceFileSystem
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroups: [!Ref MountTargetSecurityGroup]
+
+  WorkspaceMountTargetB:
+    Type: AWS::S3Files::MountTarget
+    Properties:
+      FileSystemId: !Ref WorkspaceFileSystem
+      SubnetId: !Ref PrivateSubnetB
+      SecurityGroups: [!Ref MountTargetSecurityGroup]
+
+  # ─── Sign-in: Cognito, admin-created users only ─────────────────────────
+  # ─── Image build: artifact bucket and the role the image build assumes ──
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ImageBuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: [sts:AssumeRole, sts:TagSession]
+      Policies:
+        - PolicyName: ImageBuildArtifactAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadCodeArtifact
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${ArtifactBucket.Arn}/bench/*"
+              - Sid: WriteBuildLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                  - logs:GetLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda-microvms/*"
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true # no self sign-up
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+
+  UserGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: !Ref RequiredGroup
+
+  # the hosted sign-in page the frontend redirects to (authorization code flow with PKCE)
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref CognitoDomainPrefix
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false # the browser cannot keep a secret, so PKCE stands in for it
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      SupportedIdentityProviders: [COGNITO]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, profile]
+      # the page sends location.origin + location.pathname as redirect_uri
+      CallbackURLs:
+        - !Sub "https://${FrontendDistribution.DomainName}/"
+        - !Sub "https://${FrontendDistribution.DomainName}/index.html"
+      LogoutURLs:
+        - !Sub "https://${FrontendDistribution.DomainName}/"
+        - !Sub "https://${FrontendDistribution.DomainName}/index.html"
+
+  # ─── API: REST API with a Lambda authorizer ─────────────────────────────
+  # A REQUEST authorizer reads the Authorization header, checks the ID token,
+  # and applies the group and sub allow-list. Results are cached for 300 s.
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: !Sub "'${CorsOrigin}'"
+      Auth:
+        DefaultAuthorizer: PoolAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          PoolAuthorizer:
+            FunctionArn: !GetAtt AuthorizerFunction.Arn
+            FunctionPayloadType: REQUEST
+            Identity:
+              Headers: [Authorization]
+              ReauthorizeEvery: 300
+      # Errors from the gateway itself (401 from the authorizer, for example)
+      # skip the Lambda, so they need CORS headers of their own. Without them
+      # the browser shows "failed to fetch" and hides the status code.
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: authorizer_lambda/
+      Handler: handler.lambda_handler
+      Timeout: 10
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          APP_CLIENT_ID: !Ref UserPoolClient
+          REQUIRED_GROUP: !Ref RequiredGroup
+          ALLOWED_SUBS: !Join [",", !Ref AllowedSubs]
+
+  # ─── Sessions table ─────────────────────────────────────────────────────
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: cognitoSub, AttributeType: S }
+        - { AttributeName: sessionId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: cognitoSub, KeyType: HASH }
+        - { AttributeName: sessionId, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: ttl # terminated rows expire on their own
+        Enabled: true
+
+  # ─── MicroVM execution role ─────────────────────────────────────────────
+  # The role a MicroVM runs as. Add model or data permissions your app needs
+  # here, and only those. This reference adds none.
+  MicroVmExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AmazonS3FilesClientReadWriteAccess
+
+  # ─── Token-vending Lambda ───────────────────────────────────────────────
+  # Not in the VPC. It calls AWS APIs directly, and MicroVMs reach the VPC
+  # through the connector.
+  TokenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: token_lambda/
+      Handler: handler.lambda_handler
+      Timeout: 60 # the launch wait loop can take 15 s
+      MemorySize: 512
+      Environment:
+        Variables:
+          IMAGE_ARN: !Ref ImageArn
+          FILESYSTEM_ID: !Ref WorkspaceFileSystem # Ref returns the ARN; hooks_server.py accepts the ARN or the bare fs- id
+          EXECUTION_ROLE_ARN: !GetAtt MicroVmExecutionRole.Arn
+          # Managed connector for shell traffic. The name pattern is copied from
+          # the source. Confirm the connector exists in your region.
+          SHELL_INGRESS_ARN: !Sub "arn:aws:lambda:${AWS::Region}:aws:network-connector:aws-network-connector:SHELL_INGRESS"
+          EGRESS_CONNECTOR_ARN: !GetAtt VpcEgressConnector.Arn
+          SESSION_TABLE_NAME: !Ref SessionsTable
+          CORS_ORIGIN: !Ref CorsOrigin
+          MAX_IDLE_SECONDS: !Ref MaxIdleSeconds
+          SUSPENDED_SECONDS: !Ref SuspendedSeconds
+          MAX_SESSION_SECONDS: !Ref MaxSessionSeconds
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            # Lambda MicroVM actions. The resource is "*" because the MicroVM ARN
+            # is only known after launch. Narrow it once your app's ARN pattern is known.
+            - Effect: Allow
+              Action:
+                - lambda:RunMicroVm
+                - lambda:GetMicroVm
+                - lambda:ResumeMicroVm
+                - lambda:TerminateMicroVm
+                - lambda:CreateMicroVmShellAuthToken
+              Resource: "*"
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt MicroVmExecutionRole.Arn
+            - Effect: Allow
+              Action: lambda:PassNetworkConnector
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                [
+                  dynamodb:GetItem,
+                  dynamodb:PutItem,
+                  dynamodb:UpdateItem,
+                  dynamodb:Query,
+                ]
+              Resource: !GetAtt SessionsTable.Arn
+            - Effect: Allow
+              Action:
+                [
+                  s3files:CreateAccessPoint,
+                  s3files:GetAccessPoint,
+                  s3files:ListAccessPoints,
+                ]
+              Resource:
+                - !Ref WorkspaceFileSystem
+                - !Sub "${WorkspaceFileSystem}/access-point/*"
+      Events:
+        StartSession:
+          Type: Api
+          Properties:
+            { RestApiId: !Ref Api, Path: /session/start, Method: POST }
+        ListSessions:
+          Type: Api
+          Properties: { RestApiId: !Ref Api, Path: /sessions, Method: GET }
+        Heartbeat:
+          Type: Api
+          Properties:
+            {
+              RestApiId: !Ref Api,
+              Path: "/sessions/{sessionId}",
+              Method: PATCH,
+            }
+        Terminate:
+          Type: Api
+          Properties:
+            {
+              RestApiId: !Ref Api,
+              Path: "/sessions/{sessionId}",
+              Method: DELETE,
+            }
+
+  # ─── Static frontend: private bucket behind CloudFront ──────────────────
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "bench-ref-oac-${Environment}"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        Origins:
+          - Id: FrontendBucket
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: FrontendBucket
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # AWS managed CachingOptimized
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+
+  # The bucket policy sits in its own resource. Putting it on the bucket would
+  # make the bucket and the distribution depend on each other.
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}"
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
+  RestApiId:
+    Value: !Ref Api
+    Description: deploy.sh uses this to force a new API deployment.
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Value: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+  FrontendDistributionId:
+    Value: !Ref FrontendDistribution
+  FrontendUrl:
+    Value: !Sub "https://${FrontendDistribution.DomainName}"
+  SessionsTableName:
+    Value: !Ref SessionsTable
+  WorkspaceFileSystemId:
+    Value: !Ref WorkspaceFileSystem
+  ArtifactBucketName:
+    Value: !Ref ArtifactBucket
+  ImageBuildRoleArn:
+    Value: !GetAtt ImageBuildRole.Arn
