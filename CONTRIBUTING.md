@@ -54,8 +54,13 @@ then push. the next person or agent starts from that report
 
 ## commands for this repo
 
+- deploy step in the README, run it only when the task says deploy: `ALLOWED_SUBS=none ./deploy.sh`
+- deploy step in the README, run it only when the task says deploy: `IMAGE_ARN=arn:aws:lambda:$AWS_REGION_NAME:<account-id>:microvm-image:lmb-bench-image ALLOWED_SUBS=$SUB ./deploy.sh`
 - in `frontend/`, typecheck: `npm run typecheck`
 - in `frontend/`, build: `npm run build`
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun install`
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run build`
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run typecheck`
 - python tests: `python3 -m pytest -q tests`
 - where this repo's README, AGENTS.md or other docs set a stricter rule (a human approval before merge, a release step, a protected file), that rule wins over this file
 
