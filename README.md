@@ -1,8 +1,10 @@
 # lambda-microvm-bench
 
+<p align="center"><strong><a href="https://builder.aws.com/content/3NDipZv1U5SjNUIFshU1zyncnon/digital-workbench-on-aws">Read the article: Digital Workbench on AWS</a></strong></p>
+
 A reference build of a browser terminal on [AWS Lambda MicroVMs](https://docs.aws.amazon.com/lambda/): sign in, pick a kit, and a persistent Linux shell opens in the tab. The shell lives in tmux on an AWS Graviton microVM running Amazon Linux 2023, your home directory lives on Amazon S3 Files, and the microVM suspends when you walk away.
 
-These files are simplified reference versions of the bench described in the AWS Builder Center article "Digital Workbench on AWS". They are meant to be read and adapted, not run unchanged in production. The design starts from Eric Johnson's [Lambda MicroVMs + S3 Files: My Claude Code Sandbox for iPad](https://builder.aws.com/content/3GVsxjSvKoea0svyMz3YfqFc2P1/lambda-microvms-s3-files-my-claude-code-sandbox-for-ipad) and [Baking a Fast Lambda MicroVM](https://builder.aws.com/content/3GVu6Qlb6CYBvs71vShrLHGyTKZ/baking-a-fast-lambda-microvm-lessons-learned-in-the-trenches). Once the terminal is up, the [browser terminal cheat sheet](https://bryanchasko.com/tools/browser-terminal-cheatsheet/) covers the keys.
+These files are simplified reference versions of the bench described in the AWS Builder Center article [Digital Workbench on AWS](https://builder.aws.com/content/3NDipZv1U5SjNUIFshU1zyncnon/digital-workbench-on-aws). They are meant to be read and adapted, not run unchanged in production. The design starts from Eric Johnson's [Lambda MicroVMs + S3 Files: My Claude Code Sandbox for iPad](https://builder.aws.com/content/3GVsxjSvKoea0svyMz3YfqFc2P1/lambda-microvms-s3-files-my-claude-code-sandbox-for-ipad) and [Baking a Fast Lambda MicroVM](https://builder.aws.com/content/3GVu6Qlb6CYBvs71vShrLHGyTKZ/baking-a-fast-lambda-microvm-lessons-learned-in-the-trenches). Once the terminal is up, the [browser terminal cheat sheet](https://bryanchasko.com/tools/browser-terminal-cheatsheet/) covers the keys.
 
 ## How a session runs
 
@@ -133,6 +135,10 @@ The ingress shell is a non-login root shell, so it reads only `/root/.bashrc`. [
 - The python3.12 Lambda runtime may ship a boto3 without the `lambda-microvms` client. If so, package a newer boto3 with the token Lambda.
 - The image's `CAP_SYS_ADMIN` capability, needed for the S3 Files mount, must be set when the image is created. `deploy-image.sh` sends it on every call so an update cannot drop it.
 - None of this has been load tested. It is written for one or a few people.
+
+## The article
+
+The story behind this build, with its figures and costs, is on AWS Builder Center: [Digital Workbench on AWS](https://builder.aws.com/content/3NDipZv1U5SjNUIFshU1zyncnon/digital-workbench-on-aws). Comments and questions are welcome there.
 
 ## License
 
