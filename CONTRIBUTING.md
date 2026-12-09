@@ -11,7 +11,7 @@ or the blocked report (see "blocked report" below) is written
    worktree only when this checkout holds uncommitted work you did not make, placed next to this checkout as
    `../lambda-microvm-bench-wt-<branch>`
 3. make the smallest change that passes the check
-4. run the formatter and the checks (commands below). a failed hook or check means fix and run again
+4. run the checks (commands below; the list says when there are none). a failed hook or check means fix and run again
 5. commit, one commit per unit of work, conventional prefix (`feat`, `fix`, `docs`, `chore`, `test`, `refactor`),
    body says why
 6. push and open the pull request in the same session: `git push -u origin <branch>`, then `gh pr create`. the
@@ -38,7 +38,7 @@ or the blocked report (see "blocked report" below) is written
 | leave other work alone              | uncommitted changes or branches you did not make are not yours to edit, move or delete                                                                                                                  |
 | done needs evidence                 | a claim of done names the command and its exit code, or the file and line. an unchecked claim is not done                                                                                               |
 | blocked, not stopped                | when a step fails twice the same way, change the approach. on the third failure write the blocked report (below). that report is the only acceptable way to stop short                                  |
-| secrets stay out                    | no keys, tokens or passwords in files, commits, logs or command lines. use the secret store this project names                                                                                          |
+| secrets stay out                    | no keys, tokens or passwords in files, commits, logs or command lines. keep secrets in the secret store the task names; the commands section names it only if a repo file does                          |
 
 ## blocked report
 
