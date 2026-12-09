@@ -62,6 +62,7 @@ then push. the next person or agent starts from that report
 - in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run build`
 - in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run typecheck`
 - python tests: `python3 -m pytest -q tests`
+- the README documents commands too; this list is what the generator matched from the repo files. read the README section that matches the task before running a command from it
 - where this repo's README, AGENTS.md or other docs set a stricter rule (a human approval before merge, a release step, a protected file), that rule wins over this file
 
 ## when to stop and ask
