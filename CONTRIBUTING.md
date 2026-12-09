@@ -54,13 +54,13 @@ then push. the next person or agent starts from that report
 
 ## commands for this repo
 
-- deploy step in the README, run it only when the task says deploy: `ALLOWED_SUBS=none ./deploy.sh`
-- deploy step in the README, run it only when the task says deploy: `IMAGE_ARN=arn:aws:lambda:$AWS_REGION_NAME:<account-id>:microvm-image:lmb-bench-image ALLOWED_SUBS=$SUB ./deploy.sh`
-- in `frontend/`, typecheck: `npm run typecheck`
-- in `frontend/`, build: `npm run build`
-- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun install`
-- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run build`
-- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run typecheck`
+- deploy step in the README, run it only when the task says deploy: `ALLOWED_SUBS=none ./deploy.sh` (README.md:73)
+- deploy step in the README, run it only when the task says deploy: `IMAGE_ARN=arn:aws:lambda:$AWS_REGION_NAME:<account-id>:microvm-image:lmb-bench-image ALLOWED_SUBS=$SUB ./deploy.sh` (README.md:100)
+- in `frontend/`, typecheck: `npm run typecheck` (frontend/package.json:8)
+- in `frontend/`, build: `npm run build` (frontend/package.json:7)
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun install` (frontend/README.md:114)
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run build` (frontend/README.md:115)
+- in `frontend/`, in `frontend/`, setup or build, documented in its README: `bun run typecheck` (frontend/README.md:116)
 - python tests: `python3 -m pytest -q tests`
 - the README documents commands too; this list is what the generator matched from the repo files. read the README section that matches the task before running a command from it
 - where this repo's README, AGENTS.md or other docs set a stricter rule (a human approval before merge, a release step, a protected file), that rule wins over this file
